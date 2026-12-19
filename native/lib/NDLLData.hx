@@ -8,7 +8,7 @@ package zutils.native.lib;
 typedef NDLLData = {
     /**
      * The ID of the NDLL under 'ndlls/'.
-     * e.g. if the ndll was 'ndlls/Windows/coolNDLL-windows.ndll', this would be 'Windows/coolNDLL'
+     * Ex: if the ndll was 'ndlls/Windows/coolNDLL-windows.ndll', this would be 'Windows/coolNDLL'
      */
     var ndllID:String;
 

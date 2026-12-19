@@ -34,24 +34,19 @@ class FileUtils {
 	public static function create(path:String, ?local:Bool = false):Null<FileData> {
 		var data = new FileData(path, local, false);
 		var full = data.getPath(true);
-		try {
-			if (!FileSystem.exists(full)) {
-				var dir = Path.directory(full);
-				if (dir != '' && !FileSystem.exists(dir)) {
-					var built = dir.startsWith('/') ? '/' : '';
-					for (part in dir.split('/')) {
-						if (part == '')
-							continue;
-						built = (built == '' || built == '/') ? built + part : '$built/$part';
-						if (!FileSystem.exists(built))
-							FileSystem.createDirectory(built);
-					}
+		if (!FileSystem.exists(full)) {
+			var dir = Path.directory(full);
+			if (dir != '' && !FileSystem.exists(dir)) {
+				var built = dir.startsWith('/') ? '/' : '';
+				for (part in dir.split('/')) {
+					if (part == '')
+						continue;
+					built = (built == '' || built == '/') ? built + part : '$built/$part';
+					if (!FileSystem.exists(built))
+						FileSystem.createDirectory(built);
 				}
-				File.saveContent(full, '');
 			}
-		} catch (_) {
-			Logs.error('Failed to create file at path "$full".', ConsoleColor.RED, 'FileUtils');
-			return null;
+			File.saveContent(full, '');
 		}
 		return data;
 	}
@@ -65,12 +60,7 @@ class FileUtils {
 	public static function delete(fileData:FileData):Bool {
 		if (fileData == null || fileData.validate() != '')
 			return false;
-		try {
-			FileSystem.deleteFile(fileData.getPath(true));
-		} catch (_) {
-			Logs.error('Failed to delete file at path "${fileData.getPath(true)}".', ConsoleColor.RED, 'FileUtils');
-			return false;
-		}
+		FileSystem.deleteFile(fileData.getPath(true));
 		return true;
 	}
 }
