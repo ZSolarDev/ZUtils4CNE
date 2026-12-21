@@ -21,7 +21,7 @@ class FileUtils {
 	public static var modsFolder(get, never):String;
 
 	private static function get_modsFolder():String
-		return ModsFolder.currentModFolder == null ? '' : 'mods/${ModsFolder.currentModFolder}/';
+		return ModsFolder.currentModFolder == null ? '' : '${ModsFolder.modsPath}/${ModsFolder.currentModFolder}/';
 
 	/**
 	 * Creates a new `FileData` from a path.

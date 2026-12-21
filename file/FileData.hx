@@ -116,8 +116,11 @@ class FileData {
 	public function getPath(?ignoreLocal:Bool = false):String {
 		if (!isLocal || ignoreLocal)
 			return fullPath;
-		var rel = fullPath.substr(FileUtils.modsFolder.length);
-		return rel.startsWith('/') ? rel.substr(1) : rel;
+		var prefix = FileUtils.modsFolder;
+        if (!fullPath.startsWith(prefix))
+            return fullPath;
+        var rel = fullPath.substr(prefix.length);
+        return rel.startsWith('/') ? rel.substr(1) : rel;
 	}
 
 	/**

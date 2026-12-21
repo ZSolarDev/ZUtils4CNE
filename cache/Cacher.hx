@@ -2,7 +2,6 @@ package zutils.cache;
 
 import funkin.backend.system.Logs;
 import funkin.backend.utils.NativeAPI.ConsoleColor;
-import funkin.backend.utils.ThreadUtil;
 import funkin.backend.assets.ModsFolder;
 import animate.FlxAnimateFrames;
 import flixel.graphics.FlxGraphic;
@@ -11,10 +10,11 @@ import openfl.utils.Assets;
 import openfl.display.BitmapData;
 import lime.app.Promise;
 import lime.app.Future;
-import sys.thread.Mutex;
 import sys.FileSystem;
+import haxe.io.Path;
+import zutils.file.FileUtils;
 
-
+using StringTools;
 
 /**
  * The asset cacher caches assets inside of the manifest.
@@ -142,13 +142,12 @@ class Cacher {
     }
 
     /**
-     * The mutex for this Cacher.
-     * Used for thread safety during asynchronous caching
-     * outside of immediate mode.
+     * The queue of pending asynchronous jobs. One job
+     * is run per call of `Cacher.update`.
      * 
-     * @see `Cacher.startCacherAsync`
+     * @see `Cacher.update`
      */
-    private var mutex:Mutex = new Mutex();
+    private var queue:Array<()->Void> = [];
 
     /**
      * Initializes this Cacher.
@@ -263,7 +262,7 @@ class Cacher {
             return promise.future;
         }
 
-        ThreadUtil.createSafe(() -> {
+        queue.push(() -> {
             var res = cache(entry);
             if (res)
                 promise.complete(res);
@@ -284,9 +283,11 @@ class Cacher {
      * @return `CacheResult` - The result of the cacher.
      */
     public function startCacher(?onProgress:(String, Int, Int, Int)->Void):Null<CacheResult> {
-        var prog = onProgress == null ? (_, _, _, _) -> {} : onProgress;
-        return cacheAll(false, prog);
+        if (onProgress == null) onProgress = noProgress;
+        return cacheAll(onProgress);
     }
+
+    private static function noProgress(id:String, result:Int, current:Int, total:Int) {}
 
     /**
      * Begins running this Cacher asynchronously.
@@ -301,36 +302,71 @@ class Cacher {
      * @return `Future<Null<CacheResult>>` - The result of the cacher.
      */
     public function startCacherAsync(?onProgress:(String, Int, Int, Int)->Void):Future<Null<CacheResult>> {
-        var promise:Promise<Null<CacheResult>> = new Promise<Null<CacheResult>>();
-        var prog = onProgress == null ? (_, _, _, _) -> {} : onProgress;
-        ThreadUtil.createSafe(() -> {
-            var res = null;
-            res = cacheAll(true, prog);
-            if (res == null) {
-                promise.error(null);
-                return;
-            }
+        var progress = onProgress == null ? noProgress : onProgress;
+        var promise = new Promise<Null<CacheResult>>();
+
+        if (immediateMode) {
+            Logs.warn('Cannot start cacher while inside of immediate mode. Did you mean to use a series of "allocateEntryAsync" calls instead?', ConsoleColor.YELLOW, 'Cacher');
+            promise.complete(null);
+            return promise.future;
+        }
+
+        var res:CacheResult = {
+            successes: [],
+            failures: []
+        };
+        var items = manifest.copy();
+        var current = 0;
+
+        if (items.length == 0)
             promise.complete(res);
-        });
+
+        for (item in items) {
+            queue.push(() -> {
+                var result = cache(item.entry);
+                current++;
+                progress(item.id, result ? 0 : 1, current, items.length);
+                if (result) {
+                    res.successes.push(item.entry);
+                    if (verbose)
+                        Logs.verbose('Successfully cached "${item.id}"', ConsoleColor.LIGHTGRAY, 'Cacher');
+                } else {
+                    res.failures.push(item.entry);
+                    if (verbose)
+                        Logs.warn('Failed to cache "${item.id}"', ConsoleColor.YELLOW, 'Cacher');
+                }
+                if (current == items.length) {
+                    if (verbose)
+                        Logs.infos('Successfully cached ${res.successes.length}/${items.length} assets.', ConsoleColor.LIGHTGRAY, 'Cacher');
+                    promise.complete(res);
+                }
+            });
+        }
 
         return promise.future;
+    }
+
+    /**
+     * Runs one pending asynchronous job (one asset). Call this
+     * once per frame, for example from your state's `update`,
+     * or `startCacherAsync` and `allocateEntryAsync` will never finish.
+     */
+    public function update() {
+        if (queue.length > 0)
+            queue.shift()();
     }
 
     /**
      * The internal call which caches all assets.
      * Only available outside of immediate mode.
      * 
-     * The async parameter only includes thread safety, not actually
-     * running this operation asynchronously.
-     * 
      * @see `CacheResult`
      * @see `Cacher.startCacher`
      * @see `Cacher.startCacherAsync`
      * 
-     * @param async - Whether or not to set up for asynchronous caching.
      * @return `Null<CacheResult>` - The result of the cacher.
      */
-    private function cacheAll(async:Bool = false, onProgress:(String, Int, Int, Int)->Void):Null<CacheResult> {
+    private function cacheAll(onProgress:(String, Int, Int, Int)->Void):Null<CacheResult> {
         var res:CacheResult = {
             successes: [],
             failures: []
@@ -342,23 +378,6 @@ class Cacher {
         }
         var numSuccesses = 0;
         var numFailures = 0;
-
-        var manifest:Manifest = [];
-
-        if (async) {
-            mutex.acquire();
-            for (item in this.manifest) {
-                manifest.push({
-                    id: item.id,
-                    entry: {
-                        assetPath: item.entry.assetPath,
-                        assetType: item.entry.assetType
-                    }
-                });
-            }
-            mutex.release();
-        } else
-            manifest = this.manifest;
 
         for (item in manifest) {
             var id = item.id;
@@ -384,6 +403,59 @@ class Cacher {
         return res;
     }
 
+    // Finally rewritten..
+    private function resolvePath(assetPath:String):Null<String> {
+        var path = Path.normalize(assetPath);
+        while (path.startsWith('./'))
+            path = path.substr(2);
+
+        // strip a leading "assets/" or "mods/<mod>/" so the rest can be tried against every root
+        var stripped = path;
+        if (stripped.startsWith('assets/'))
+            stripped = stripped.substr(7);
+        else if (stripped.startsWith('mods/'))
+            stripped = stripped.split('/').slice(2).join('/');
+
+        var candidates:Array<String> = [];
+        function add(p:String) {
+            p = Path.normalize(p);
+            if (!candidates.contains(p))
+                candidates.push(p);
+        }
+
+        add(path); // as given (full path)
+        add(FileUtils.modsFolder + path); // mod-relative
+        add(FileUtils.modsFolder + stripped); // mod-relative, prefix removed
+        add('assets/' + stripped); // base game assets
+        add(Paths.image(Path.withoutExtension(stripped))); // paths lookup, last resort
+
+        for (candidate in candidates)
+            if (FileSystem.exists(candidate) && !FileSystem.isDirectory(candidate))
+                return candidate;
+
+        Logs.warn('Asset "$assetPath" not found. Tried: ${candidates.join(", ")}', ConsoleColor.YELLOW, 'Cacher');
+        return null;
+    }
+
+    private function toKey(assetPath:String):String {
+        var key = Path.normalize(assetPath);
+        while (key.startsWith('./'))
+                key = key.substr(2);
+
+        var modsFolder = FileUtils.modsFolder;
+        if (modsFolder != '' && key.startsWith(modsFolder))
+            key = key.substr(modsFolder.length);
+        else if (key.startsWith('mods/'))
+            key = key.split('/').slice(2).join('/');
+        else if (key.startsWith('assets/'))
+                key = key.substr(7);
+
+        if (key.startsWith('images/'))
+                key = key.substr(7);
+
+        return Path.withoutExtension(key);
+    }
+
     /**
      * The internal cache function.
      * @param entry - The entry to cache.
@@ -393,32 +465,18 @@ class Cacher {
         var res = false;
 
         // This code disgusts me. No I'm not going to rewrite it.
-        var finalPath = entry.assetPath;
-        if (!FileSystem.exists(finalPath)) {
-            finalPath = ModsFolder.modsPath + ModsFolder.currentModFolder + '/' + entry.assetPath.substr(7);
-            if (!FileSystem.exists(finalPath)) {
-                if (!FileSystem.exists('./' + entry.assetPath)) {
-                    if (FileSystem.exists('./' + Paths.image(entry.assetPath))) {
-                        Logs.warn('Asset "$finalPath", "./${entry.assetPath}", or "./${Paths.image(entry.assetPath)}" does not exist.', ConsoleColor.YELLOW, 'Cacher');
-                        return res;
-                    } else
-                        finalPath = './' + Paths.image(entry.assetPath);
-                } else
-                    finalPath = './' + entry.assetPath;
-            }
-        }
+        var finalPath = resolvePath(entry.assetPath);
+        if (finalPath == null)
+            return false;
 
         switch (entry.assetType) {
             case AssetType.IMAGE(unique):
-                // For flixel
-                var bitmap = BitmapData.fromFile(finalPath);
-                var graphic:FlxGraphic = FlxG.bitmap.add(bitmap, unique);
-                if (graphic == null) {
-                    Logs.error('Failed to cache image "${finalPath}".', ConsoleColor.RED, 'Cacher');
+                var key = Path.withoutExtension(toKey(entry.assetPath));
+                var frames = Paths.getFrames(key);
+                if (frames == null) {
+                    Logs.error('Failed to cache image "${key}".', ConsoleColor.RED, 'Cacher');
                     return res;
                 }
-                var spr:FunkinSprite = new FunkinSprite(0, 0, entry.assetPath);
-                spr.destroy();
                 res = true;
             case AssetType.AUDIO:
                 var sound = new FlxSound();
